@@ -13,9 +13,39 @@ typedef struct {
 typedef struct {
     MapItem *items;
     size_t size;
-} HashMap;
+    size_t capacity;
+} Map;
 
-void *get(HashMap *map, char *key) {}
+Map *make_map(size_t capacity) {
+    Map *map = malloc(sizeof(Map));
+    map->size = 0;
+    map->capacity = capacity;
+    map->items = calloc(capacity, sizeof(MapItem));
+
+    return map;
+}
+
+void *linear_search(Map *map, char *key) {
+    for (int i = 0; i < map->size; i++) {
+        if (strcmp(map->items[i].key, key) == 0) {
+            return map->items[i].value;
+        }
+    }
+
+    return NULL;
+}
+
+void map_insert(Map *map, char *key, void *value) {
+    if (map->size >= map->capacity - 1) {
+        map->capacity *= 2;
+        map->items = realloc(map->items, map->capacity);
+    }
+
+    map->items[map->size].key = key;
+    map->items[map->size].value = value;
+
+    map->size++;
+}
 
 typedef enum { NIL, SYMBOL, INT, LPAREN, RPAREN } TokenType;
 
@@ -169,23 +199,48 @@ ASTNode *parse_expr(Parser *p) {
     return node;
 }
 
-ASTNode *eval(ASTNode *root);
+typedef struct {
+    Map *table;
+} Env;
+
+Env *make_env() {
+    Env *env = calloc(1, sizeof(Env));
+
+    env->table = make_map(5);
+
+    return env;
+}
+
+void set(Env *env, char *symbol, ASTNode *value) {
+    map_insert(env->table, symbol, (void *)value);
+}
+
+ASTNode *lookup(Env *env, char *symbol) {
+    ASTNode *val = (ASTNode *)linear_search(env->table, symbol);
+    if (val == NULL) {
+        printf("Symbol '%s' not found in env.\n", symbol);
+        exit(1);
+    }
+
+    return val;
+}
+
+ASTNode *eval(ASTNode *root, Env *env);
 
 char *ast_node_type_to_str(ASTNodeType type);
 
 ASTNode *sum(ASTNode *args) {
     int res = 0;
 
-    for (int i=0; args[i].type != NIL_NODE; i++) {
+    for (int i = 0; args[i].type != NIL_NODE; i++) {
         if (args->type != INT_NODE) {
-            printf("Unexpected type '%s' in sum. Expected 'INT'\n", ast_node_type_to_str(args->type));
+            printf("Unexpected type '%s' in sum. Expected 'INT'\n",
+                   ast_node_type_to_str(args->type));
             exit(1);
         }
 
         res += args[i].value;
     }
-
-    printf("value heheheh = %d\n", res);
 
     ASTNode *result = malloc(sizeof(ASTNode));
     result->type = INT_NODE;
@@ -194,20 +249,56 @@ ASTNode *sum(ASTNode *args) {
     return result;
 }
 
-ASTNode *apply(ASTNode *symbol, ASTNode *args) {
+void apply_let(ASTNode *args, Env *env) {
+    if (args == NULL) {
+        printf("unexpected NULL args to let\n");
+        exit(1);
+    }
+    if (args->type != PAIR_NODE) {
+        printf("must pass exactly two args to let\n");
+        exit(1);
+    }
+
+    ASTNode *left = args->expr->left;
+    if (left->type != SYMBOL_NODE) {
+        printf("first arg to let must be of type 'SYMBOL'\n");
+        exit(1);
+    }
+
+    ASTNode *right = args->expr->right;
+    if (right->type != PAIR_NODE || right->expr->right->type != NIL_NODE) {
+        printf("Second argument 2 must be a nil-terminated linked list of "
+               "length 2. \n");
+        exit(1);
+    }
+
+    ASTNode *value = right->expr->left;
+
+    set(env, left->symbol, value);
+}
+
+ASTNode *apply(ASTNode *symbol, ASTNode *args, Env *env) {
     if (symbol->type != SYMBOL_NODE) {
         printf("Unexpected node type '%s' in apply. Expected 'SYMBOL'\n",
                ast_node_type_to_str(symbol->type));
         exit(1);
     }
 
+    // For a let binding we do not want to eval the args but instead just
+    // apply the built-in let function to update the env. Attempting to
+    // eval the args will lead to "Symbol 'x' not found in env".
+    if (strcmp(symbol->symbol, "let") == 0) {
+        apply_let(args, env);
+        return make_nil();
+    }
+
     int i = 0;
     int size = 5;
-    ASTNode* evaled_args = malloc(size * sizeof(ASTNode));
+    ASTNode *evaled_args = malloc(size * sizeof(ASTNode));
     while (args->type == PAIR_NODE) {
-        evaled_args[i++] = *eval(args->expr->left);
+        evaled_args[i++] = *eval(args->expr->left, env);
 
-        if (i >= size-2) {
+        if (i >= size - 2) {
             size *= 2;
             evaled_args = realloc(evaled_args, size * sizeof(ASTNode));
         }
@@ -225,9 +316,8 @@ ASTNode *apply(ASTNode *symbol, ASTNode *args) {
 }
 
 // TODO: add env arg
-ASTNode *eval(ASTNode *root) {
+ASTNode *eval(ASTNode *root, Env *env) {
     switch (root->type) {
-
     case NIL_NODE:
         return root;
         break;
@@ -235,10 +325,10 @@ ASTNode *eval(ASTNode *root) {
         return root;
         break;
     case PAIR_NODE:
-        return apply(root->expr->left, root->expr->right);
+        return apply(root->expr->left, root->expr->right, env);
         break;
     case SYMBOL_NODE:
-        return root;
+        return lookup(env, root->symbol);
         break;
     }
 }
@@ -492,6 +582,8 @@ void repl_print_ast_node(ASTNode *node) {
 }
 
 int main(int argc, char **argv) {
+    Env *env = make_env();
+
     if (strcmp(argv[1], "-i") == 0) {
         char *input;
         while ((input = readline(">> ")) != NULL) {
@@ -502,7 +594,7 @@ int main(int argc, char **argv) {
             ASTNode *node = parse_expr(p);
             /* char *s = ast_node_to_str(node); */
 
-            ASTNode *res = eval(node);
+            ASTNode *res = eval(node, env);
 
             repl_print_ast_node(res);
 
@@ -523,7 +615,7 @@ int main(int argc, char **argv) {
         char *s = ast_node_to_str(node);
         printf("%s\n", s);
 
-        ASTNode *res = eval(node);
+        ASTNode *res = eval(node, env);
         s = ast_node_to_str(res);
 
         printf("res = %s\n", s);
