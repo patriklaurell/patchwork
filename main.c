@@ -1,16 +1,11 @@
 
+#include <assert.h>
 #include <readline/readline.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { NIL, SYMBOL, LITERAL_INT, LPAREN, RPAREN } TokenType;
-
-typedef struct Expr Expr;
-struct Expr {
-    Expr *left;
-    Expr *right;
-};
+typedef enum { NIL, SYMBOL, INT, LPAREN, RPAREN } TokenType;
 
 typedef struct {
     TokenType type;
@@ -20,6 +15,230 @@ typedef struct {
     };
 } Token;
 
+typedef struct Expr Expr;
+
+typedef enum {
+    NIL_NODE,
+    INT_NODE,
+    PAIR_NODE,
+    SYMBOL_NODE,
+} ASTNodeType;
+
+typedef struct {
+    ASTNodeType type;
+    union {
+        int value;
+        char *symbol;
+        Expr *expr;
+    };
+} ASTNode;
+
+struct Expr {
+    ASTNode *left;
+    ASTNode *right;
+};
+
+typedef struct {
+    Token **token_stream;
+    int i;
+} Parser;
+
+Parser *make_parser(Token **tokens) {
+    Parser *parser = malloc(sizeof(Parser));
+    parser->token_stream = tokens;
+    parser->i = 0;
+
+    return parser;
+}
+
+char *token_type_to_str(TokenType type) {
+    char *s = malloc(7 * sizeof(char));
+    switch (type) {
+    case NIL:
+        sprintf(s, "NIL");
+        break;
+    case SYMBOL:
+        sprintf(s, "SYMBOL");
+        break;
+    case INT:
+        sprintf(s, "INT");
+        break;
+    case LPAREN:
+        sprintf(s, "LPAREN");
+        break;
+    case RPAREN:
+        sprintf(s, "RPAREN");
+        break;
+    }
+    return s;
+}
+
+void consume_expected(Parser *p, TokenType type) {
+    Token *token = p->token_stream[p->i];
+    if (token == NULL || token->type != type) {
+        printf("unexpected token, expected %s\n", token_type_to_str(type));
+        exit(1);
+    } else {
+        p->i += 1;
+    }
+}
+
+Token *peek(Parser *p) { return p->token_stream[p->i + 1]; }
+
+Token *next(Parser *p) { return p->token_stream[p->i++]; }
+
+ASTNode *make_nil() {
+    ASTNode *nil_node = malloc(sizeof(ASTNode));
+    nil_node->type = NIL_NODE;
+
+    return nil_node;
+}
+
+ASTNode *make_pair(ASTNode *left, ASTNode *right) {
+    Expr *expr = malloc(sizeof(Expr));
+    expr->left = left;
+    expr->right = right;
+
+    ASTNode *pair = malloc(sizeof(ASTNode));
+    pair->type = PAIR_NODE;
+    pair->expr = expr;
+
+    return pair;
+}
+
+ASTNode *parse_expr(Parser *p);
+
+ASTNode *parse_list(Parser *p) {
+    ASTNode *left = parse_expr(p);
+    ASTNode *right;
+    if (peek(p)->type == RPAREN) {
+        // should not make nil on peek. then we skip last element. maybe
+        // parse_expr?
+        right = parse_expr(p);
+    } else {
+        right = parse_list(p);
+    }
+
+    return make_pair(left, right);
+}
+
+ASTNode *parse_expr(Parser *p) {
+    Token *token;
+    ASTNode *node;
+    while ((token = next(p)) != NULL) {
+        switch (token->type) {
+        case NIL:
+            return make_nil();
+            break;
+        case SYMBOL:
+            node = malloc(sizeof(ASTNode));
+            node->type = SYMBOL_NODE;
+            node->symbol = token->symbol;
+            return node;
+            break;
+        case INT:
+            node = malloc(sizeof(ASTNode));
+            node->type = INT_NODE;
+            node->value = token->value;
+            return node;
+            break;
+        case LPAREN:
+            return parse_list(p);
+            break;
+        case RPAREN:
+            return make_nil();
+            break;
+        }
+    }
+
+    return node;
+}
+
+ASTNode *sum(ASTNode *args) {
+    ASTNode *result = malloc(sizeof(ASTNode));
+
+    assert(args->type == PAIR_NODE);
+
+    result->type = INT_NODE;
+
+    int i = 0;
+    ASTNode *node = args;
+    while (node->type == PAIR_NODE) {
+        ASTNode* left = node->expr->left;
+        assert(left->type == INT_NODE);
+
+        i += left->value;
+
+        node = node->expr->right;
+    }
+
+    assert(node->type == INT_NODE);
+    i += node->value;
+
+    result->value = i;
+
+    return result;
+}
+
+ASTNode *apply(ASTNode *symbol, ASTNode *args) {
+    assert(symbol->type == SYMBOL_NODE);
+
+    if (strcmp(symbol->symbol, "+") == 0) {
+        return sum(args);
+    } else {
+        printf("'%s' is not a function", symbol->symbol);
+        exit(1);
+    }
+}
+
+// TODO: add env arg
+ASTNode *eval(ASTNode *root) {
+    switch (root->type) {
+
+    case NIL_NODE:
+        return root;
+        break;
+    case INT_NODE:
+        return root;
+        break;
+    case PAIR_NODE:
+        return apply(root->expr->left, root->expr->right);
+        break;
+    case SYMBOL_NODE:
+        return root;
+        break;
+    }
+}
+
+char *ast_node_to_str(ASTNode *node) {
+    char *s;
+    switch (node->type) {
+    case INT_NODE: {
+        s = malloc(50 * sizeof(char));
+        sprintf(s, "{ \"node_type\": \"Int\", \"value\": %d }", node->value);
+    } break;
+    case SYMBOL_NODE: {
+        s = malloc(50 * sizeof(char));
+        sprintf(s, "{ \"node_type\": \"Symbol\", \"symbol\": \"%s\" }",
+                node->symbol);
+    } break;
+    case PAIR_NODE: {
+        char *left = ast_node_to_str(node->expr->left);
+        char *right = ast_node_to_str(node->expr->right);
+        int len = strlen(left) + strlen(right) + 50;
+        s = malloc(len * sizeof(char));
+        sprintf(s, "{ \"node_type\": \"Pair\", \"left\": %s, \"right\": %s }",
+                left, right);
+    } break;
+    case NIL_NODE: {
+        s = malloc(40 * sizeof(char));
+        sprintf(s, "{ \"node_type\": \"Nil\" }");
+    } break;
+    }
+
+    return s;
+}
+
 Token *make_int_token(int value) {
     Token *t = malloc(sizeof(Token));
     if (t == NULL) {
@@ -27,7 +246,7 @@ Token *make_int_token(int value) {
         exit(1);
     }
 
-    t->type = LITERAL_INT;
+    t->type = INT;
     t->value = value;
 
     return t;
@@ -81,7 +300,7 @@ Token **tokenize(char **strings) {
     Token **tokens = malloc(size * sizeof(Token *));
 
     int n = 0;
-    int* val;
+    int *val;
     char *s;
     for (int i = 0; (s = strings[i]) != NULL; i++) {
         if (strcmp(s, "(") == 0) {
@@ -110,19 +329,21 @@ Token **tokenize(char **strings) {
 void print_token(Token *token) {
     switch (token->type) {
     case NIL:
-        printf("{type: NIL}\n");
+        printf("{type: %s}\n", token_type_to_str(token->type));
         break;
     case SYMBOL:
-        printf("{type: SYMBOL, symbol: %s}\n", token->symbol);
+        printf("{type: %s, symbol: %s}\n", token_type_to_str(token->type),
+               token->symbol);
         break;
-    case LITERAL_INT:
-        printf("{type: LITERAL_INT, value: %d}\n", token->value);
+    case INT:
+        printf("{type: %s, value: %d}\n", token_type_to_str(token->type),
+               token->value);
         break;
     case LPAREN:
-        printf("{type: LPAREN}\n");
+        printf("{type: %s}\n", token_type_to_str(token->type));
         break;
     case RPAREN:
-        printf("{type: RPAREN}\n");
+        printf("{type: %s}\n", token_type_to_str(token->type));
         break;
     }
 }
@@ -175,7 +396,6 @@ char **lex(char *input) {
         // In some cases n is incremented by 2 in one pass of the loop so we
         // reallocate if it is within two of the size of the array.
         if (n >= size - 2) {
-            printf("c = %c, i = %d, size = %lu, reallocating\n", c, i, size);
             size *= 2;
             strings = realloc(strings, size * sizeof(char *));
         }
@@ -200,23 +420,39 @@ void print_string_array(char **arr) {
 }
 
 int main() {
-    char *input;
+    char *input = "(+ 1 2 3 4)";
 
-    printf("%d\n", *str_to_int("123"));
+    /* printf("\n---- Lexed ----\n"); */
+    char **lexed = lex(input);
+    /* print_string_array(lexed); */
 
-    /* print_string_array(lex("(() hello world)")); */
-    while ((input = readline(">> ")) != NULL) {
-        printf("%s\n", input);
+    /* printf("\n---- Tokenized ----\n"); */
+    Token **tokens = tokenize(lexed);
+    /* for (int i = 0; tokens[i] != NULL; i++) */
+    /*     print_token(tokens[i]); */
 
-        char **arr = lex(input);
+    Parser *p = make_parser(tokens);
+    ASTNode *node = parse_expr(p);
+    /* char *s = ast_node_to_str(node); */
 
-        print_string_array(arr);
+    printf("he\n");
 
-        Token **tokens = tokenize(arr);
+    ASTNode* res = eval(node);
+    char *s = ast_node_to_str(res);
 
-        for (int i = 0; tokens[i] != NULL; i++)
-            print_token(tokens[i]);
+    printf("res = %s\n", s);
+    /* while ((input = readline(">> ")) != NULL) { */
+    /*     printf("%s\n", input); */
 
-        free(input);
-    }
+    /*     char **arr = lex(input); */
+
+    /*     print_string_array(arr); */
+
+    /*     Token **tokens = tokenize(arr); */
+
+    /*     for (int i = 0; tokens[i] != NULL; i++) */
+    /*         print_token(tokens[i]); */
+
+    /*     free(input); */
+    /* } */
 }
